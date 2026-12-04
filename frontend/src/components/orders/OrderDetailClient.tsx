@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { CheckCircle2, Clock, Package, RefreshCw, Truck } from "lucide-react";
-import { ORDER_STATUS_STEPS, formatKES } from "@/lib/constants";
+import { ORDER_STATUS_STEPS, formatEastAfricaTimestamp, formatKES } from "@/lib/constants";
 import type { Order } from "@/lib/db/types";
 
 export function OrderDetailClient({ initialOrder }: { initialOrder: Order }) {
@@ -73,14 +73,7 @@ export function OrderDetailClient({ initialOrder }: { initialOrder: Order }) {
                 Order {order.orderNumber}
               </h1>
               <p className="mt-1 text-sm text-[#242822]/75" suppressHydrationWarning>
-                Placed on{" "}
-                {new Date(
-                  order.createdAt.endsWith("Z") ? order.createdAt : `${order.createdAt}Z`
-                ).toLocaleString("en-KE", {
-                  timeZone: "Africa/Nairobi",
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                })}
+                Placed on {formatEastAfricaTimestamp(order.createdAt)}
               </p>
             </div>
           </div>

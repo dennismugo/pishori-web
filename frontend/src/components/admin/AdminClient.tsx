@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -11,11 +11,13 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   ExternalLink,
   Loader2,
   LogOut,
   Mail,
   Menu,
+  MessageSquare,
   Package,
   Pencil,
   Plus,
@@ -36,6 +38,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import {
   ORDER_STATUSES,
+  formatEastAfricaTimestamp,
   formatKES,
   type OrderStatus,
   type PaymentStatus,
@@ -48,6 +51,7 @@ type AdminTab =
   | "inventory"
   | "orders"
   | "customers"
+  | "inquiries"
   | "notifications"
   | "settings";
 
@@ -124,7 +128,8 @@ const SIDEBAR_ITEMS: { id: AdminTab; label: string; icon: React.ComponentType<{ 
   { id: "inventory", label: "Stock & SKUs", icon: Tag },
   { id: "orders", label: "Orders", icon: ShoppingCart },
   { id: "customers", label: "Customers", icon: Users },
-  { id: "notifications", label: "Inquiries & Logs", icon: Mail },
+  { id: "inquiries", label: "Messages", icon: MessageSquare },
+  { id: "notifications", label: "Notifications", icon: Bell },
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ];
 
@@ -180,6 +185,12 @@ export function AdminClient() {
   const [newVarStock, setNewVarStock] = useState("50");
 
   const [selectedCustomerEmail, setSelectedCustomerEmail] = useState<string | null>(null);
+  const [seenInquiryId, setSeenInquiryId] = useState(0);
+  const activeTabRef = useRef<AdminTab>(tab);
+
+  useEffect(() => {
+    activeTabRef.current = tab;
+  }, [tab]);
 
   const fetchAdminData = useCallback(async () => {
     if (!adminUser || adminUser.role !== "admin") return;
@@ -191,7 +202,26 @@ export function AdminClient() {
         fetch("/api/admin/customers", { cache: "no-store" }),
         fetch("/api/admin/settings", { cache: "no-store" }),
       ]);
-      if (ovRes.ok) setOverview((await ovRes.json()) as OverviewData);
+      if (ovRes.ok) {
+        const ovData = (await ovRes.json()) as OverviewData;
+        setOverview(ovData);
+        let savedSeen = 0;
+        try {
+          savedSeen = Number(window.localStorage.getItem("pishori_admin_seen_inquiry_id") || "0") || 0;
+        } catch {
+          savedSeen = 0;
+        }
+        const maxId = (ovData.contactInquiries ?? []).reduce((m, i) => Math.max(m, i.id), 0);
+        if (activeTabRef.current === "inquiries" && maxId > savedSeen) {
+          savedSeen = maxId;
+          try {
+            window.localStorage.setItem("pishori_admin_seen_inquiry_id", String(maxId));
+          } catch {
+            // Ignore storage errors
+          }
+        }
+        setSeenInquiryId((prev) => Math.max(prev, savedSeen));
+      }
       if (prodRes.ok) setProducts(((await prodRes.json()) as { products: Product[] }).products);
       if (ordRes.ok) setOrders(((await ordRes.json()) as { orders: Order[] }).orders);
       if (custRes.ok) setCustomers(((await custRes.json()) as { customers: AdminCustomerRow[] }).customers);
@@ -202,14 +232,29 @@ export function AdminClient() {
   }, [adminUser]);
 
   useEffect(() => {
+    if (!adminUser || adminUser.role !== "admin") return;
     let active = true;
+    const syncIfVisible = () => {
+      if (active && document.visibilityState === "visible") {
+        void fetchAdminData();
+      }
+    };
+
     Promise.resolve().then(() => {
       if (active) void fetchAdminData();
     });
+
+    const intervalId = window.setInterval(syncIfVisible, 6000);
+    window.addEventListener("focus", syncIfVisible);
+    document.addEventListener("visibilitychange", syncIfVisible);
+
     return () => {
       active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", syncIfVisible);
+      document.removeEventListener("visibilitychange", syncIfVisible);
     };
-  }, [fetchAdminData]);
+  }, [adminUser, fetchAdminData]);
 
   const loadAll = fetchAdminData;
 
@@ -467,8 +512,10 @@ export function AdminClient() {
       ? "Order Management"
       : tab === "customers"
       ? "Customers"
+      : tab === "inquiries"
+      ? "Enquiry Messages"
       : tab === "notifications"
-      ? "Order Notifications"
+      ? "Notifications & Email Logs"
       : "Store Settings";
 
   const todayFormatted = new Date().toLocaleDateString("en-GB", {
@@ -478,6 +525,25 @@ export function AdminClient() {
   });
 
   const alertCount = (overview?.metrics.lowStockCount ?? 0) + (overview?.metrics.pendingOrders ?? 0);
+  const inquiryCount = overview?.contactInquiries?.length ?? 0;
+  const unreadInquiryCount = (overview?.contactInquiries ?? []).filter(
+    (i) => i.id > seenInquiryId
+  ).length;
+
+  const selectTab = (nextTab: AdminTab) => {
+    setTab(nextTab);
+    if (nextTab === "inquiries") {
+      const maxId = (overview?.contactInquiries ?? []).reduce((m, i) => Math.max(m, i.id), 0);
+      if (maxId > seenInquiryId) {
+        setSeenInquiryId(maxId);
+        try {
+          window.localStorage.setItem("pishori_admin_seen_inquiry_id", String(maxId));
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    }
+  };
 
   return (
     <div className="min-h-screen flex bg-[#F7F6F2] text-[#242822]">
@@ -520,7 +586,7 @@ export function AdminClient() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setTab(item.id)}
+                  onClick={() => selectTab(item.id)}
                   className={`w-full relative flex items-center justify-between rounded-sm px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
                     active
                       ? "bg-[#173F32] text-[#FAF8F1] font-semibold"
@@ -542,11 +608,23 @@ export function AdminClient() {
                     {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                   </span>
                   {!sidebarCollapsed && (
-                    <ChevronRight
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        active ? "text-[#C5A46D]" : "text-[#FAF8F1]/30"
-                      }`}
-                    />
+                    <span className="flex items-center gap-2 shrink-0">
+                      {item.id === "inquiries" && unreadInquiryCount > 0 && (
+                        <span className="rounded-xs bg-[#C5A46D] text-[#102D25] px-1.5 py-0.5 text-[10px] font-bold tabular-nums leading-none">
+                          {unreadInquiryCount}
+                        </span>
+                      )}
+                      {item.id === "notifications" && alertCount > 0 && (
+                        <span className="rounded-xs bg-[#FAF8F1]/20 text-[#FAF8F1] px-1.5 py-0.5 text-[10px] font-bold tabular-nums leading-none">
+                          {alertCount}
+                        </span>
+                      )}
+                      <ChevronRight
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          active ? "text-[#C5A46D]" : "text-[#FAF8F1]/30"
+                        }`}
+                      />
+                    </span>
                   )}
                 </button>
               );
@@ -609,15 +687,27 @@ export function AdminClient() {
                       key={item.id}
                       type="button"
                       onClick={() => {
-                        setTab(item.id);
+                        selectTab(item.id);
                         setMobileSidebarOpen(false);
                       }}
-                      className={`w-full flex items-center gap-3 rounded-sm px-3.5 py-3 text-sm font-medium ${
+                      className={`w-full flex items-center justify-between gap-3 rounded-sm px-3.5 py-3 text-sm font-medium ${
                         active ? "bg-[#173F32] text-[#FAF8F1] font-semibold" : "text-[#FAF8F1]/75"
                       }`}
                     >
-                      <Icon className={`w-4 h-4 ${active ? "text-[#C5A46D]" : "text-[#FAF8F1]/60"}`} />
-                      <span>{item.label}</span>
+                      <span className="flex items-center gap-3">
+                        <Icon className={`w-4 h-4 ${active ? "text-[#C5A46D]" : "text-[#FAF8F1]/60"}`} />
+                        <span>{item.label}</span>
+                      </span>
+                      {item.id === "inquiries" && unreadInquiryCount > 0 && (
+                        <span className="rounded-xs bg-[#C5A46D] text-[#102D25] px-1.5 py-0.5 text-[10px] font-bold tabular-nums leading-none">
+                          {unreadInquiryCount}
+                        </span>
+                      )}
+                      {item.id === "notifications" && alertCount > 0 && (
+                        <span className="rounded-xs bg-[#FAF8F1]/20 text-[#FAF8F1] px-1.5 py-0.5 text-[10px] font-bold tabular-nums leading-none">
+                          {alertCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -668,8 +758,8 @@ export function AdminClient() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 sm:gap-4">
-            <div className="relative hidden md:block w-72">
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <div className="relative hidden md:block w-64 lg:w-72">
               <Search className="w-4 h-4 text-[#242822]/45 absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
               <input
                 type="search"
@@ -681,19 +771,47 @@ export function AdminClient() {
               />
             </div>
 
-            <button
-              type="button"
-              onClick={() => setTab("notifications")}
-              aria-label={`Notifications and alerts (${alertCount})`}
-              className="relative w-10 h-10 rounded-sm border border-[#EAE6DC] bg-white hover:bg-[#FAF8F1] flex items-center justify-center text-[#102D25] cursor-pointer"
-            >
-              <Bell className="w-[18px] h-[18px]" />
-              {alertCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-sm bg-[#C5A46D] text-[#102D25] text-[10px] font-bold flex items-center justify-center">
-                  {alertCount}
-                </span>
-              )}
-            </button>
+            <div className="flex items-center gap-2" role="group" aria-label="Quick alerts and messages">
+              <button
+                type="button"
+                onClick={() => selectTab("inquiries")}
+                title="Customer Enquiry Messages"
+                aria-label={`Customer enquiry messages (${unreadInquiryCount})`}
+                className={`relative w-10 h-10 rounded-sm border flex items-center justify-center transition-colors cursor-pointer ${
+                  tab === "inquiries"
+                    ? "border-[#173F32] bg-[#173F32] text-[#FAF8F1]"
+                    : "border-[#EAE6DC] bg-white hover:bg-[#FAF8F1] text-[#102D25]"
+                }`}
+              >
+                <MessageSquare className="w-[18px] h-[18px]" aria-hidden="true" />
+                {unreadInquiryCount > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-sm bg-[#173F32] border border-white text-[#FAF8F1] text-[10px] font-bold flex items-center justify-center tabular-nums shadow-xs">
+                    {unreadInquiryCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTab("notifications")}
+                title="Order Notifications & Dispatch Logs"
+                aria-label={`Notifications and alerts (${alertCount})`}
+                className={`relative w-10 h-10 rounded-sm border flex items-center justify-center transition-colors cursor-pointer ${
+                  tab === "notifications"
+                    ? "border-[#173F32] bg-[#173F32] text-[#FAF8F1]"
+                    : "border-[#EAE6DC] bg-white hover:bg-[#FAF8F1] text-[#102D25]"
+                }`}
+              >
+                <Bell className="w-[18px] h-[18px]" aria-hidden="true" />
+                {alertCount > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-sm bg-[#C5A46D] border border-white text-[#102D25] text-[10px] font-bold flex items-center justify-center tabular-nums shadow-xs">
+                    {alertCount}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            <span className="hidden sm:block h-6 w-px bg-[#EAE6DC]" aria-hidden="true" />
 
             <div className="flex items-center gap-2.5 pl-1">
               {adminUser.avatarUrl ? (
@@ -1470,6 +1588,13 @@ export function AdminClient() {
                               <p className="text-xs text-[#242822]/65 mt-0.5">
                                 Items: {order.items.map((i) => `${i.weightLabel} × ${i.quantity}`).join(", ")}
                               </p>
+                              <p
+                                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#242822]/60 mt-1"
+                                suppressHydrationWarning
+                              >
+                                <Clock className="w-3 h-3 text-[#C5A46D]" aria-hidden="true" />
+                                <span>Placed: {formatEastAfricaTimestamp(order.createdAt)}</span>
+                              </p>
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2.5">
@@ -1577,82 +1702,108 @@ export function AdminClient() {
                 </div>
               )}
 
-              {/* NOTIFICATIONS & INQUIRIES TAB */}
+              {/* MESSAGES / ENQUIRY FORMS TAB */}
+              {tab === "inquiries" && overview && (
+                <div className="rounded-sm bg-white border border-[#EAE6DC] p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#F2EFE8]">
+                    <div>
+                      <h2 className="font-serif text-2xl font-semibold text-[#102D25]">
+                        Customer Enquiry Form Messages
+                      </h2>
+                      <p className="text-xs text-[#242822]/65 mt-0.5">
+                        Direct messages submitted through the storefront contact form (CC&apos;d to pmaina180@gmail.com &amp; dennismugo40@gmail.com).
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 rounded-sm bg-[#173F32] text-[#FAF8F1] px-3 py-1.5 text-xs font-bold tabular-nums">
+                      <MessageSquare className="w-3.5 h-3.5 text-[#C5A46D]" aria-hidden="true" />
+                      <span>{inquiryCount} {inquiryCount === 1 ? "Message" : "Messages"}</span>
+                    </span>
+                  </div>
+
+                  {!overview.contactInquiries || overview.contactInquiries.length === 0 ? (
+                    <div className="py-12 text-center text-sm text-[#242822]/70">
+                      No enquiry form messages received yet.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {overview.contactInquiries.map((inq) => (
+                        <article
+                          key={inq.id}
+                          className="rounded-sm border border-[#EAE6DC] bg-[#FAF8F1]/60 p-4 sm:p-5 space-y-3"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 text-sm">
+                              <span className="font-semibold text-[#102D25]">{inq.name}</span>
+                              <span className="rounded-xs bg-white border border-[#EAE6DC] px-2 py-0.5 text-xs font-medium text-[#173F32]">
+                                {inq.email}
+                              </span>
+                              {inq.phone && (
+                                <span className="rounded-xs bg-white border border-[#EAE6DC] px-2 py-0.5 text-xs text-[#242822]/75">
+                                  {inq.phone}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0">
+                              <span
+                                className="inline-flex items-center gap-1 text-[11px] text-[#242822]/60"
+                                suppressHydrationWarning
+                              >
+                                <Clock className="w-3 h-3 text-[#C5A46D]" aria-hidden="true" />
+                                <span>{formatEastAfricaTimestamp(inq.created_at)}</span>
+                              </span>
+                              <a
+                                href={`mailto:${inq.email}?subject=${encodeURIComponent(`Re: Pishori Prestige Inquiry`)}`}
+                                className="inline-flex items-center gap-1.5 rounded-sm bg-[#173F32] hover:bg-[#102D25] text-[#FAF8F1] px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider transition-colors"
+                              >
+                                <Mail className="w-3 h-3 text-[#C5A46D]" aria-hidden="true" />
+                                <span>Reply</span>
+                              </a>
+                            </div>
+                          </div>
+                          <p className="rounded-sm bg-white border border-[#EAE6DC] px-3.5 py-2.5 text-sm text-[#242822] whitespace-pre-wrap">
+                            {inq.message}
+                          </p>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* NOTIFICATIONS & EMAIL DISPATCH LOG TAB */}
               {tab === "notifications" && overview && (
                 <div className="space-y-6">
                   <div className="rounded-sm bg-white border border-[#EAE6DC] p-6 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#F2EFE8]">
                       <div>
                         <h2 className="font-serif text-2xl font-semibold text-[#102D25]">
-                          Customer Contact Inquiries
+                          Store Alerts &amp; Email Dispatch Log
                         </h2>
                         <p className="text-xs text-[#242822]/65">
-                          All messages submitted from the storefront contact form (routed to pmaina180@gmail.com &amp; dennismugo40@gmail.com when SMTP/Resend is configured).
+                          Automated order updates and contact notification dispatches.
                         </p>
                       </div>
-                      <span className="rounded-sm bg-[#173F32] text-[#FAF8F1] px-3 py-1 text-xs font-bold">
-                        {overview.contactInquiries?.length ?? 0} total
+                      <span className="rounded-sm bg-[#C5A46D]/20 text-[#102D25] px-3 py-1 text-xs font-bold">
+                        {alertCount} active {alertCount === 1 ? "alert" : "alerts"}
                       </span>
                     </div>
 
-                    {!overview.contactInquiries || overview.contactInquiries.length === 0 ? (
-                      <p className="text-sm text-[#242822]/70">No contact inquiries received yet.</p>
-                    ) : (
-                      <div className="divide-y divide-[#F2EFE8]">
-                        {overview.contactInquiries.map((inq) => (
-                          <div key={inq.id} className="py-4 space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-2 text-sm">
-                                <span className="font-semibold text-[#102D25]">{inq.name}</span>
-                                <a
-                                  href={`mailto:${inq.email}`}
-                                  className="text-xs font-medium text-[#173F32] underline"
-                                >
-                                  {inq.email}
-                                </a>
-                                {inq.phone && (
-                                  <span className="text-xs text-[#242822]/70">· {inq.phone}</span>
-                                )}
-                              </div>
-                              <span
-                                className="text-[11px] text-[#242822]/55"
-                                suppressHydrationWarning
-                              >
-                                {new Date(
-                                  inq.created_at.endsWith("Z")
-                                    ? inq.created_at
-                                    : `${inq.created_at}Z`
-                                ).toLocaleString("en-KE", {
-                                  timeZone: "Africa/Nairobi",
-                                  dateStyle: "medium",
-                                  timeStyle: "short",
-                                })}
-                              </span>
-                            </div>
-                            <p className="rounded-sm bg-[#FAF8F1] border border-[#EAE6DC] px-3.5 py-2.5 text-sm text-[#242822] whitespace-pre-wrap">
-                              {inq.message}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="rounded-sm bg-white border border-[#EAE6DC] p-6 space-y-4">
-                    <h2 className="font-serif text-2xl font-semibold text-[#102D25]">
-                      Email Dispatch Log
-                    </h2>
                     {overview.recentEmails.length === 0 ? (
                       <p className="text-sm text-[#242822]/70">No emails dispatched yet.</p>
                     ) : (
                       <div className="divide-y divide-[#F2EFE8] text-xs">
                         {overview.recentEmails.map((em) => (
-                          <div key={em.id} className="py-3.5 flex items-center justify-between gap-4">
-                            <div>
+                          <div key={em.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="space-y-0.5">
                               <p className="font-semibold text-[#102D25]">{em.subject}</p>
-                              <p className="text-[#242822]/65">Recipient: {em.recipient_email}</p>
+                              <p className="text-[#242822]/65">
+                                Recipient: {em.recipient_email} ·{" "}
+                                <span suppressHydrationWarning>
+                                  {formatEastAfricaTimestamp(em.created_at)}
+                                </span>
+                              </p>
                             </div>
-                            <span className="rounded-sm bg-[#FAF8F1] border border-[#EAE6DC] px-3 py-1 font-semibold text-[#173F32]">
+                            <span className="self-start sm:self-center rounded-sm bg-[#FAF8F1] border border-[#EAE6DC] px-3 py-1 font-semibold text-[#173F32]">
                               {em.delivery_status}
                             </span>
                           </div>
