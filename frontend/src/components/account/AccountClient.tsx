@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
-import { KENYAN_COUNTIES, formatKES } from "@/lib/constants";
+import { KENYAN_COUNTIES, formatEastAfricaTimestamp, formatKES } from "@/lib/constants";
 import type { Order, SavedAddress } from "@/lib/db/types";
 
 type Tab = "orders" | "addresses" | "settings";
@@ -263,6 +263,9 @@ export function AccountClient({
                   <p className="text-xs text-[#242822]/70">
                     {order.items.map((i) => `${i.weightLabel} × ${i.quantity}`).join(" · ")} —{" "}
                     {order.town}, {order.county}
+                  </p>
+                  <p className="text-[11px] text-[#242822]/55" suppressHydrationWarning>
+                    Placed on {formatEastAfricaTimestamp(order.createdAt)}
                   </p>
                 </div>
 

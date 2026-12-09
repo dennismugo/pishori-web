@@ -107,3 +107,18 @@ export const DELIVERY_METHODS = [
 export function formatKES(amount: number): string {
   return `KES ${Math.round(amount).toLocaleString("en-KE")}`;
 }
+
+export function formatEastAfricaTimestamp(rawDate: string): string {
+  if (!rawDate) return "";
+  const normalized =
+    rawDate.includes("T") || rawDate.endsWith("Z")
+      ? rawDate
+      : `${rawDate.replace(" ", "T")}Z`;
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) return rawDate;
+  return parsed.toLocaleString("en-KE", {
+    timeZone: "Africa/Nairobi",
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
