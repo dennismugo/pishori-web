@@ -3,6 +3,23 @@ import { AuthError, requireAdmin } from "@/lib/auth/session";
 import { getDb } from "@/lib/db";
 import { proxyToLaravelIfConfigured } from "@/lib/api/laravel-bridge";
 
+function buildTrend(current: number, previous: number) {
+  const delta = current - previous;
+  const percent =
+    previous === 0
+      ? current > 0
+        ? 100
+        : 0
+      : Math.round(((current - previous) / previous) * 1000) / 10;
+  return {
+    current,
+    previous,
+    delta,
+    percent: Math.abs(percent),
+    direction: delta > 0 ? ("up" as const) : delta < 0 ? ("down" as const) : ("flat" as const),
+  };
+}
+
 export async function GET(req: Request) {
   const proxied = await proxyToLaravelIfConfigured(req, "/api/v1/admin/overview");
   if (proxied) return proxied;
@@ -69,6 +86,54 @@ export async function GET(req: Request) {
     });
 
     const now = new Date();
+    const currentMonthKey = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
+      .toISOString()
+      .slice(0, 7);
+    const previousMonthKey = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1))
+      .toISOString()
+      .slice(0, 7);
+
+    const revenueByMonth = (monthKey: string) =>
+      (
+        db
+          .prepare(
+            "SELECT COALESCE(SUM(total_kes), 0) as total FROM orders WHERE payment_status = 'paid' AND status != 'Cancelled' AND strftime('%Y-%m', created_at) = ?"
+          )
+          .get(monthKey) as { total: number }
+      ).total;
+
+    const ordersByMonth = (monthKey: string) =>
+      (
+        db
+          .prepare("SELECT COUNT(*) as c FROM orders WHERE strftime('%Y-%m', created_at) = ?")
+          .get(monthKey) as { c: number }
+      ).c;
+
+    const customersByMonth = (monthKey: string) =>
+      (
+        db
+          .prepare("SELECT COUNT(*) as c FROM users WHERE role = 'customer' AND strftime('%Y-%m', created_at) = ?")
+          .get(monthKey) as { c: number }
+      ).c;
+
+    const unitsByMonth = (monthKey: string) =>
+      (
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(oi.quantity), 0) as total
+             FROM order_items oi JOIN orders o ON o.id = oi.order_id
+             WHERE o.payment_status = 'paid' AND o.status != 'Cancelled' AND strftime('%Y-%m', o.created_at) = ?`
+          )
+          .get(monthKey) as { total: number }
+      ).total;
+
+    const trends = {
+      revenue: buildTrend(revenueByMonth(currentMonthKey), revenueByMonth(previousMonthKey)),
+      orders: buildTrend(ordersByMonth(currentMonthKey), ordersByMonth(previousMonthKey)),
+      customers: buildTrend(customersByMonth(currentMonthKey), customersByMonth(previousMonthKey)),
+      unitsSold: buildTrend(unitsByMonth(currentMonthKey), unitsByMonth(previousMonthKey)),
+    };
+
     const startOfCurrentMonth = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
     const chartRanges = {
       "12m": Array.from({ length: 12 }, (_, index) => {
@@ -191,6 +256,7 @@ export async function GET(req: Request) {
         cancelledOrders: cancelledOrdersRow.c,
         totalCustomers: customersRow.c,
         totalUnitsSold: unitsSoldRow.total,
+        trends,
       },
       recentEmails,
       contactInquiries,

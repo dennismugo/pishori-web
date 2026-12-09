@@ -176,6 +176,7 @@ class OrderController extends Controller
             "Thank you, {$result->customer_name}. Your order {$result->order_number} is awaiting payment confirmation.",
             'Complete payment via your selected payment method to trigger dispatch preparation.'
         );
+        $emailer->sendAdminOrderAlert($result);
         $emailer->sendWhatsAppOrderReceipt($result);
 
         return response()->json(['order' => DtoMapper::order($result)], 201);

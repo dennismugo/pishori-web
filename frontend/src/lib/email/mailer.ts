@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer";
+import { Resend } from "resend";
 import { getDb } from "@/lib/db";
 import type { Order } from "@/lib/db/types";
 import { formatKES } from "@/lib/constants";
@@ -23,13 +24,55 @@ async function deliverEmail(params: {
   replyTo?: string;
   subject: string;
   text: string;
+  templateId?: string;
+  variables?: Record<string, string | number>;
+  idempotencyKey?: string;
 }): Promise<string> {
   const smtpUser = process.env.SMTP_USER?.trim();
   const smtpPass = process.env.SMTP_PASS?.trim();
   const resendKey = process.env.RESEND_API_KEY?.trim();
   const fromEmail =
     process.env.EMAIL_FROM?.trim() ||
-    (smtpUser ? `Pishori Prestige <${smtpUser}>` : "Pishori Prestige <orders@pishori-prestige.example>");
+    (smtpUser ? `Pishori Prestige <${smtpUser}>` : "Pishori Prestige <onboarding@resend.dev>");
+
+  if (resendKey) {
+    const resend = new Resend(resendKey);
+    const basePayload = {
+      from: fromEmail,
+      to: params.to,
+      subject: params.subject,
+      ...(params.replyTo ? { replyTo: params.replyTo } : {}),
+    };
+    const sendPromise =
+      params.templateId && params.variables
+        ? resend.emails.send(
+            {
+              ...basePayload,
+              template: {
+                id: params.templateId,
+                variables: params.variables,
+              },
+            } as Parameters<typeof resend.emails.send>[0],
+            params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : undefined
+          )
+        : resend.emails.send(
+            {
+              ...basePayload,
+              text: params.text,
+            },
+            params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : undefined
+          );
+
+    const { data, error } = await sendPromise;
+    if (error) {
+      console.error("Resend email error:", error);
+      return `failed_resend_${error.name || "error"}`;
+    }
+    if (data?.id) {
+      console.info("Resend email dispatched:", data.id);
+    }
+    return "sent";
+  }
 
   if (smtpUser && smtpPass) {
     try {
@@ -53,29 +96,31 @@ async function deliverEmail(params: {
     }
   }
 
-  if (resendKey) {
-    try {
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${resendKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from: fromEmail,
-          to: params.to,
-          reply_to: params.replyTo,
-          subject: params.subject,
-          text: params.text,
-        }),
-      });
-      return res.ok ? "sent" : `failed_${res.status}`;
-    } catch {
-      return "failed_network";
-    }
-  }
-
   return "logged_no_provider";
+}
+
+function formatOrderItems(order: Order): string {
+  return order.items
+    .map((item) => `- ${item.productName} (${item.weightLabel}) x ${item.quantity}: ${formatKES(item.lineTotalKes)}`)
+    .join("\n");
+}
+
+function buildOrderText(order: Order, headline: string, bodyText: string, itemSummary: string): string {
+  return [
+    headline,
+    "",
+    bodyText,
+    "",
+    `Order Number: ${order.orderNumber}`,
+    `Order Status: ${order.status}`,
+    `Payment Status: ${order.paymentStatus.toUpperCase()}`,
+    `Total: ${formatKES(order.totalKes)}`,
+    "",
+    "Items:",
+    itemSummary,
+    "",
+    `Delivery: ${order.county}, ${order.town} — ${order.estateArea}`,
+  ].join("\n");
 }
 
 export async function sendOrderEmail(params: {
@@ -85,37 +130,70 @@ export async function sendOrderEmail(params: {
   bodyText: string;
 }): Promise<void> {
   const db = getDb();
-
-  const itemSummary = params.order.items
-    .map((item) => `- ${item.productName} (${item.weightLabel}) x ${item.quantity}: ${formatKES(item.lineTotalKes)}`)
-    .join("\n");
-
-  const fullText = [
-    params.headline,
-    "",
-    params.bodyText,
-    "",
-    `Order Number: ${params.order.orderNumber}`,
-    `Order Status: ${params.order.status}`,
-    `Payment Status: ${params.order.paymentStatus.toUpperCase()}`,
-    `Total: ${formatKES(params.order.totalKes)}`,
-    "",
-    "Items:",
-    itemSummary,
-    "",
-    `Delivery: ${params.order.county}, ${params.order.town} — ${params.order.estateArea}`,
-  ].join("\n");
+  const itemSummary = formatOrderItems(params.order);
+  const fullText = buildOrderText(params.order, params.headline, params.bodyText, itemSummary);
 
   const deliveryStatus = await deliverEmail({
     to: [params.order.customerEmail],
     subject: params.subject,
     text: fullText,
+    templateId: process.env.RESEND_ORDER_TEMPLATE_ID?.trim() || undefined,
+    variables: {
+      CUSTOMER_NAME: params.order.customerName,
+      ORDER_NUMBER: params.order.orderNumber,
+      HEADLINE: params.headline,
+      BODY_TEXT: params.bodyText,
+      ORDER_STATUS: params.order.status,
+      PAYMENT_STATUS: params.order.paymentStatus.toUpperCase(),
+      TOTAL_KES: formatKES(params.order.totalKes),
+      ITEMS_SUMMARY: itemSummary,
+      DELIVERY_SUMMARY: `${params.order.county}, ${params.order.town} — ${params.order.estateArea}`,
+    },
+    idempotencyKey: `order/${params.order.orderNumber}/${params.order.status}-${params.order.paymentStatus}`,
   });
 
   db.prepare(
     `INSERT INTO email_logs (order_id, recipient_email, subject, body_preview, delivery_status)
      VALUES (?, ?, ?, ?, ?)`
   ).run(params.order.id, params.order.customerEmail, params.subject, fullText.slice(0, 600), deliveryStatus);
+}
+
+export async function sendAdminOrderAlertEmail(order: Order): Promise<void> {
+  const db = getDb();
+  const itemSummary = formatOrderItems(order);
+  const subject = `New Order ${order.orderNumber} from ${order.customerName} (${formatKES(order.totalKes)})`;
+  const headline = `New Order ${order.orderNumber}`;
+  const bodyText = `Customer: ${order.customerName} (${order.customerEmail}, ${order.customerPhone}).`;
+  const fullText = buildOrderText(order, headline, bodyText, itemSummary);
+
+  for (const recipient of getContactRecipients()) {
+    if (recipient.toLowerCase() === order.customerEmail.toLowerCase()) continue;
+
+    const deliveryStatus = await deliverEmail({
+      to: [recipient],
+      replyTo: order.customerEmail,
+      subject,
+      text: fullText,
+      templateId: process.env.RESEND_ORDER_TEMPLATE_ID?.trim() || undefined,
+      variables: {
+        CUSTOMER_NAME: "Store Admin",
+        ORDER_NUMBER: order.orderNumber,
+        HEADLINE: headline,
+        BODY_TEXT: bodyText,
+        ORDER_STATUS: order.status,
+        PAYMENT_STATUS: order.paymentStatus.toUpperCase(),
+        TOTAL_KES: formatKES(order.totalKes),
+        ITEMS_SUMMARY: itemSummary,
+        DELIVERY_SUMMARY: `${order.county}, ${order.town} — ${order.estateArea}`,
+      },
+      idempotencyKey: `admin-order/${order.orderNumber}/${recipient.toLowerCase()}`,
+    });
+
+    db.prepare(
+      `INSERT INTO email_logs (order_id, recipient_email, subject, body_preview, delivery_status)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(order.id, recipient, subject, fullText.slice(0, 600), deliveryStatus);
+  }
 }
 
 export async function sendOrderWhatsAppReceipt(order: Order): Promise<void> {
@@ -183,17 +261,31 @@ export async function sendContactInquiryEmail(params: {
     params.message,
   ].join("\n");
 
-  const deliveryStatus = await deliverEmail({
-    to: recipients,
-    replyTo: params.email,
-    subject,
-    text: fullText,
-  });
+  let lastStatus = "logged_no_provider";
+  for (const recipient of recipients) {
+    const deliveryStatus = await deliverEmail({
+      to: [recipient],
+      replyTo: params.email,
+      subject,
+      text: fullText,
+      templateId: process.env.RESEND_CONTACT_TEMPLATE_ID?.trim() || undefined,
+      variables: {
+        SENDER_NAME: params.name,
+        SENDER_EMAIL: params.email,
+        SENDER_PHONE: params.phone || "Not provided",
+        MESSAGE_BODY: params.message,
+      },
+    });
 
-  db.prepare(
-    `INSERT INTO email_logs (order_id, recipient_email, subject, body_preview, delivery_status)
-     VALUES (NULL, ?, ?, ?, ?)`
-  ).run(recipients.join(", "), subject, fullText.slice(0, 600), deliveryStatus);
+    db.prepare(
+      `INSERT INTO email_logs (order_id, recipient_email, subject, body_preview, delivery_status)
+       VALUES (NULL, ?, ?, ?, ?)`
+    ).run(recipient, subject, fullText.slice(0, 600), deliveryStatus);
 
-  return deliveryStatus;
+    if (deliveryStatus === "sent" || lastStatus === "logged_no_provider") {
+      lastStatus = deliveryStatus;
+    }
+  }
+
+  return lastStatus;
 }

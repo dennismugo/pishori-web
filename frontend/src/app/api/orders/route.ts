@@ -8,7 +8,7 @@ import {
   getOrdersByUserId,
   getStoreSettings,
 } from "@/lib/db";
-import { sendOrderEmail, sendOrderWhatsAppReceipt } from "@/lib/email/mailer";
+import { sendAdminOrderAlertEmail, sendOrderEmail, sendOrderWhatsAppReceipt } from "@/lib/email/mailer";
 import { checkoutOrderSchema, normalizeKenyanPhone } from "@/lib/validation";
 
 import { proxyToLaravelIfConfigured } from "@/lib/api/laravel-bridge";
@@ -213,6 +213,7 @@ export async function POST(req: Request) {
       headline: `Thank you, ${order.customerName}. Your order ${order.orderNumber} is awaiting payment confirmation.`,
       bodyText: "Complete payment via your selected payment method to trigger dispatch preparation.",
     });
+    await sendAdminOrderAlertEmail(order);
     await sendOrderWhatsAppReceipt(order);
 
     return NextResponse.json({ order }, { status: 201 });

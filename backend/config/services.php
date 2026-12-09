@@ -6,6 +6,11 @@ return [
         'api_key' => env('CLOUDINARY_API_KEY'),
         'api_secret' => env('CLOUDINARY_API_SECRET'),
     ],
+    'resend' => [
+        'key' => env('RESEND_API_KEY'),
+        'order_template_id' => env('RESEND_ORDER_TEMPLATE_ID'),
+        'contact_template_id' => env('RESEND_CONTACT_TEMPLATE_ID'),
+    ],
     'whatsapp' => [
         'access_token' => env('WHATSAPP_ACCESS_TOKEN'),
         'phone_number_id' => env('WHATSAPP_PHONE_NUMBER_ID'),

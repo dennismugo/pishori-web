@@ -40,6 +40,52 @@ class AdminController extends Controller
             ->where('o.status', '!=', 'Cancelled')
             ->sum('oi.quantity');
 
+        $now = now();
+        $currentMonthStart = $now->copy()->startOfMonth();
+        $previousMonthStart = $currentMonthStart->copy()->subMonthNoOverflow();
+
+        $currentRevenue = (int) Order::query()
+            ->where('payment_status', 'paid')
+            ->where('status', '!=', 'Cancelled')
+            ->where('created_at', '>=', $currentMonthStart)
+            ->sum('total_kes');
+        $previousRevenue = (int) Order::query()
+            ->where('payment_status', 'paid')
+            ->where('status', '!=', 'Cancelled')
+            ->where('created_at', '>=', $previousMonthStart)
+            ->where('created_at', '<', $currentMonthStart)
+            ->sum('total_kes');
+
+        $currentOrders = Order::query()->where('created_at', '>=', $currentMonthStart)->count();
+        $previousOrders = Order::query()
+            ->where('created_at', '>=', $previousMonthStart)
+            ->where('created_at', '<', $currentMonthStart)
+            ->count();
+
+        $currentCustomers = User::query()
+            ->where('role', 'customer')
+            ->where('created_at', '>=', $currentMonthStart)
+            ->count();
+        $previousCustomers = User::query()
+            ->where('role', 'customer')
+            ->where('created_at', '>=', $previousMonthStart)
+            ->where('created_at', '<', $currentMonthStart)
+            ->count();
+
+        $currentUnitsSold = (int) DB::table('order_items as oi')
+            ->join('orders as o', 'o.id', '=', 'oi.order_id')
+            ->where('o.payment_status', 'paid')
+            ->where('o.status', '!=', 'Cancelled')
+            ->where('o.created_at', '>=', $currentMonthStart)
+            ->sum('oi.quantity');
+        $previousUnitsSold = (int) DB::table('order_items as oi')
+            ->join('orders as o', 'o.id', '=', 'oi.order_id')
+            ->where('o.payment_status', 'paid')
+            ->where('o.status', '!=', 'Cancelled')
+            ->where('o.created_at', '>=', $previousMonthStart)
+            ->where('o.created_at', '<', $currentMonthStart)
+            ->sum('oi.quantity');
+
         $recentEmails = EmailLog::query()->orderByDesc('id')->limit(25)->get();
         $contactInquiries = ContactInquiry::query()->orderByDesc('id')->limit(50)->get();
 
@@ -177,6 +223,12 @@ class AdminController extends Controller
                 'cancelledOrders' => $cancelledOrders,
                 'totalCustomers' => $totalCustomers,
                 'totalUnitsSold' => $totalUnitsSold,
+                'trends' => [
+                    'revenue' => $this->buildTrend($currentRevenue, $previousRevenue),
+                    'orders' => $this->buildTrend($currentOrders, $previousOrders),
+                    'customers' => $this->buildTrend($currentCustomers, $previousCustomers),
+                    'unitsSold' => $this->buildTrend($currentUnitsSold, $previousUnitsSold),
+                ],
             ],
             'recentEmails' => $recentEmails,
             'contactInquiries' => $contactInquiries,
@@ -185,6 +237,22 @@ class AdminController extends Controller
             'topProducts' => $topProducts,
             'countyBreakdown' => $countyBreakdown,
         ]);
+    }
+
+    private function buildTrend(int|float $current, int|float $previous): array
+    {
+        $delta = $current - $previous;
+        $percent = $previous == 0
+            ? ($current > 0 ? 100.0 : 0.0)
+            : round((($current - $previous) / $previous) * 100, 1);
+
+        return [
+            'current' => (int) $current,
+            'previous' => (int) $previous,
+            'delta' => (int) $delta,
+            'percent' => abs($percent),
+            'direction' => $delta > 0 ? 'up' : ($delta < 0 ? 'down' : 'flat'),
+        ];
     }
 
     public function products(): JsonResponse
